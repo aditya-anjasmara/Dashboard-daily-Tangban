@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kunci Master Data</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:Segoe UI,Arial,sans-serif;background:#f1f6f6;color:#123;display:grid;place-items:center;min-height:100vh;padding:16px}
+form{background:#fff;border-radius:14px;padding:24px;width:100%;max-width:420px;display:grid;gap:12px}
+h1{margin:0;font-size:20px}
+input,button{padding:10px;border:1px solid #b7d3d0;border-radius:8px;font:inherit}
+button{background:#0f766e;color:#fff;cursor:pointer;border:none;font-weight:600}
+p{margin:0;font-size:13px;color:#567}
+#info{color:#0f766e;font-weight:600}
+</style>
+</head>
+<body>
+<form id="f">
+  <h1>Kunci Master Data</h1>
+  <p>Pilih file Master Data (Excel), isi password, lalu klik tombol. Akan ter-download 2 file:
+  <b>master.enc</b> (data terkunci) dan <b>target_daily.xlsx</b> (target untuk dashboard Update Sales).
+  Upload keduanya ke repo Dashboard-daily-Tangban. File tidak dikirim ke mana pun.</p>
+  <input type="file" id="file" accept=".xlsx,.xls" required>
+  <input type="password" id="pw" placeholder="Password (minimal 8 karakter)" minlength="8" autocomplete="new-password" required>
+  <input type="password" id="pw2" placeholder="Ulangi password" autocomplete="new-password" required>
+  <button>Buat master.enc + target_daily.xlsx</button>
+  <p id="info"></p>
+</form>
+<script>
+function fixZip64Local(u8){
+  try{
+    var n = u8.length, dv = new DataView(u8.buffer, u8.byteOffset, n), e = -1, i;
+    for (i = n - 22; i >= Math.max(0, n - 65557); i--){ if (dv.getUint32(i, true) === 0x06054b50){ e = i; break; } }
+    if (e < 0) return u8;
+    var cnt = dv.getUint16(e + 10, true), off = dv.getUint32(e + 16, true);
+    if (off === 0xFFFFFFFF || cnt === 0xFFFF) return u8; // ZIP64 end-of-directory: tidak ditangani
+    var p = off, fixed = 0;
+    for (var k = 0; k < cnt && p + 46 <= n && dv.getUint32(p, true) === 0x02014b50; k++){
+      var csz = dv.getUint32(p + 20, true), usz = dv.getUint32(p + 24, true);
+      var nl = dv.getUint16(p + 28, true), el = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+      var lho = dv.getUint32(p + 42, true);
+      if (csz === 0xFFFFFFFF || usz === 0xFFFFFFFF || lho === 0xFFFFFFFF){ // ukuran/offset asli ada di extra field ZIP64 (id 0x0001)
+        var q = p + 46 + nl, qe = q + el;
+        while (q + 4 <= qe){
+          var id = dv.getUint16(q, true), sz = dv.getUint16(q + 2, true), r = q + 4;
+          if (id === 0x0001){
+            if (usz === 0xFFFFFFFF){ usz = dv.getUint32(r, true) + dv.getUint32(r + 4, true) * 4294967296; r += 8; }
+            if (csz === 0xFFFFFFFF){ csz = dv.getUint32(r, true) + dv.getUint32(r + 4, true) * 4294967296; r += 8; }
+            if (lho === 0xFFFFFFFF){ lho = dv.getUint32(r, true) + dv.getUint32(r + 4, true) * 4294967296; }
+            break;
+          }
+          q += 4 + sz;
+        }
+      }
+      if (lho + 30 <= n && dv.getUint32(lho, true) === 0x04034b50 && csz < 0xFFFFFFFF && usz < 0xFFFFFFFF){
+        if (dv.getUint32(lho + 18, true) === 0xFFFFFFFF || dv.getUint32(lho + 22, true) === 0xFFFFFFFF){
+          dv.setUint32(lho + 18, csz, true); dv.setUint32(lho + 22, usz, true); fixed++;
+        }
+      }
+      p += 46 + nl + el + cl;
+    }
+  }catch(err){}
+  return u8;
+}
+
+// Membuat ringkasan target: sheet Target* (utuh) + "Master Data" yang diringkas per toko per tanggal (tanpa PO)
+function buatRingkasanTarget(XLSX, wb){
+  const isPO = d => /(^|[^A-Z0-9])PO([^A-Z0-9]|$)/i.test(String(d||""));
+  const out = XLSX.utils.book_new();
+  const tsheets = wb.SheetNames.filter(n => /target/i.test(n));
+  tsheets.forEach(n => XLSX.utils.book_append_sheet(out, wb.Sheets[n], n.slice(0,31)));
+  const msn = wb.SheetNames.find(n => /^master data$/i.test(n.trim()));
+  if (!msn || !tsheets.length) return null;
+  const mr = XLSX.utils.sheet_to_json(wb.Sheets[msn], {header:1, raw:true, defval:null});
+  const H = (mr[0]||[]).map(c => String(c||"").trim().toLowerCase()), ix = n => H.indexOf(n);
+  const cS=ix("site_code"), cN=ix("site_desc"), cD=ix("order_date"), cA=ix("total_nett_amount_exc_tax"), cP=ix("ket po"), cI=ix("article_description");
+  const agg = new Map();
+  for (let i=1;i<mr.length;i++){
+    const r=mr[i]; if(!r) continue; const code=String(r[cS]||"").trim(); if(!code) continue;
+    const k = code+"\u0001"+String(r[cD]);
+    let g = agg.get(k); if(!g){ g=[code, r[cN], r[cD], 0]; agg.set(k,g); }
+    if (cP>=0 && String(r[cP]||"").trim().toUpperCase()==="PO") continue;
+    if (cI>=0 && isPO(r[cI])) continue;
+    const v = typeof r[cA]==="number" ? r[cA] : (parseFloat(String(r[cA]||"").replace(/,/g,""))||0);
+    g[3] += v;
+  }
+  const rows = [["site_code","site_desc","order_date","total_nett_amount_exc_tax"], ...agg.values()];
+  XLSX.utils.book_append_sheet(out, XLSX.utils.aoa_to_sheet(rows), "Master Data");
+  return out;
+}
+
+const $ = id => document.getElementById(id);
+function unduh(blob, nama){ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=nama; document.body.appendChild(a); a.click(); a.remove(); }
+$('f').onsubmit = async e => {
+  e.preventDefault();
+  if ($('pw').value !== $('pw2').value) return $('info').textContent = 'Password tidak sama.';
+  $('info').textContent = 'Memproses... (file besar, tunggu sebentar)';
+  await new Promise(r => setTimeout(r, 50));
+  try{
+    const data = new Uint8Array(await $('file').files[0].arrayBuffer());
+    const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+    const dasar = await crypto.subtle.importKey('raw', new TextEncoder().encode($('pw').value), 'PBKDF2', false, ['deriveKey']);
+    const kunci = await crypto.subtle.deriveKey({name:'PBKDF2', salt, iterations:600000, hash:'SHA-256'}, dasar, {name:'AES-GCM', length:256}, false, ['encrypt']);
+    const sandi = await crypto.subtle.encrypt({name:'AES-GCM', iv}, kunci, data);
+    unduh(new Blob([salt, iv, sandi]), 'master.enc');
+    let catatan = '';
+    try{
+      const wb = XLSX.read(fixZip64Local(data.slice()), {type:'array', dense:true});
+      const kecil = buatRingkasanTarget(XLSX, wb);
+      if (kecil){
+        const out = XLSX.write(kecil, {type:'array', bookType:'xlsx', compression:true});
+        setTimeout(() => unduh(new Blob([out], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}), 'target_daily.xlsx'), 400);
+      } else catatan = ' (Sheet Target / Master Data tidak ditemukan, target_daily.xlsx tidak dibuat.)';
+    }catch(err){ catatan = ' (Gagal membuat target_daily.xlsx: ' + err.message + ')'; }
+    $('info').textContent = 'Selesai. Cek folder Download.' + catatan;
+  }catch(err){ $('info').textContent = 'Gagal: ' + err.message; }
+};
+</script>
+</body>
+</html>
