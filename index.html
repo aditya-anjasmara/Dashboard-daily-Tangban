@@ -886,6 +886,22 @@ body.theme-soft .cat-detail table.pivot-tbl.pv-hp tbody td,body.theme-soft .cat-
 </style>
 </head>
 <body>
+<style>
+#gate{position:fixed;inset:0;z-index:99999;background:linear-gradient(160deg,#0f766e,#1f2f5f);display:grid;place-items:center;padding:16px;font-family:"Segoe UI",Arial,sans-serif}
+#gate form{background:#fff;border-radius:14px;padding:26px;width:100%;max-width:330px;display:grid;gap:12px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+#gate h1{margin:0;font-size:20px;color:#0f172a}
+#gate p{margin:0;font-size:13px;color:#64748b}
+#gate input,#gate button{padding:11px;border:1px solid #b7d3d0;border-radius:8px;font:inherit;font-size:15px}
+#gate button{background:#0f766e;color:#fff;border:none;cursor:pointer;font-weight:600}
+#gateMsg{color:#9c0006;font-size:13px;min-height:18px}
+</style>
+<div id="gate"><form id="gateForm">
+  <h1>Dashboard Daily Sales</h1>
+  <p>Masukkan password untuk membuka dashboard.</p>
+  <input type="password" id="gatePw" placeholder="Password" autocomplete="current-password" required>
+  <button>Masuk</button>
+  <div id="gateMsg"></div>
+</form></div>
 <div id="app"></div>
 <input type="file" id="fileInput" accept=".xlsx,.xls" onchange="handleFileUpload(event)">
 <input type="file" id="payFileInput" accept=".xlsx,.xls" onchange="payUpload(event)" style="display:none">
@@ -2367,9 +2383,9 @@ function triggerUpload(){ document.getElementById('fileInput').click(); }
 const AUTO_MASTER_FILE = 'Template_Master_Data_Pak_Ardi.xlsx';
 async function autoLoadMaster(){
   try{
-    const resp = await fetch(AUTO_MASTER_FILE + '?v=' + Date.now(), {cache:'no-store'});
-    if (!resp.ok) return;               // file tidak ada -> tetap bisa upload manual
-    const buf = await resp.arrayBuffer();
+    const buf = window.__MASTER_BUF;   // hasil buka master.enc dengan password (lihat layar password)
+    if (!buf) return;
+    window.__MASTER_BUF = null;
     const wb = XLSX.read(fixZip64Local(new Uint8Array(buf)), {type:'array'});
     try{ payTryWb(wb, AUTO_MASTER_FILE, true); }catch(e){}
     const parsed = parseWorkbook(wb, AUTO_MASTER_FILE);
@@ -2396,7 +2412,7 @@ async function autoLoadMaster(){
 }
 /* Auto-load dimatikan supaya dashboard mulai dari 0 data. Ubah ke true bila ingin file master di folder yang sama dibaca otomatis lagi. */
 const AUTO_LOAD_MASTER = true;
-if (AUTO_LOAD_MASTER) window.addEventListener('load', autoLoadMaster);
+/* Data dimuat setelah password benar (lihat script #gateScript di akhir halaman) */
 
 function resetData(){
   if (!confirm('Hapus master data yang sudah diupload dan kembali ke dashboard kosong?')) return;
@@ -10068,6 +10084,49 @@ function renderPaymentCard(d){
 }
 
 render();
+</script>
+<script id="gateScript">
+// Data master disimpan terenkripsi (master.enc, AES-GCM + PBKDF2); hanya terbuka dengan password yang benar
+(function(){
+  const msg = t => document.getElementById('gateMsg').textContent = t;
+  let encCache = null;
+  async function ambil(){
+    if (encCache) return encCache;
+    const r = await fetch('master.enc?v=' + Date.now(), {cache:'no-store'});
+    if (!r.ok) throw new Error('nofile');
+    return encCache = new Uint8Array(await r.arrayBuffer());
+  }
+  async function buka(isi, pw){
+    const dasar = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+    const kunci = await crypto.subtle.deriveKey({name:'PBKDF2', salt:isi.slice(0,16), iterations:600000, hash:'SHA-256'}, dasar, {name:'AES-GCM', length:256}, false, ['decrypt']);
+    return crypto.subtle.decrypt({name:'AES-GCM', iv:isi.slice(16,28)}, kunci, isi.slice(28));
+  }
+  async function masuk(pw, simpan){
+    msg('Memeriksa password...');
+    let isi;
+    try { isi = await ambil(); }
+    catch(e){ msg(e.message === 'nofile' ? 'File master.enc belum ada di repo.' : 'Gagal mengambil data. Cek koneksi.'); return false; }
+    let hasil;
+    try { hasil = await buka(isi, pw); }
+    catch(e){ msg('Password salah.'); try{ sessionStorage.removeItem('dd_pw'); }catch(_){} return false; }
+    if (simpan) { try{ sessionStorage.setItem('dd_pw', pw); }catch(_){} }
+    msg('');
+    document.getElementById('gate').style.display = 'none';
+    window.__MASTER_BUF = hasil;
+    if (typeof AUTO_LOAD_MASTER === 'undefined' || AUTO_LOAD_MASTER) autoLoadMaster();
+    return true;
+  }
+  document.getElementById('gateForm').onsubmit = async e => {
+    e.preventDefault();
+    const el = document.getElementById('gatePw'), pw = el.value;
+    if (await masuk(pw, true)) el.value = '';
+  };
+  // Refresh di tab yang sama tidak perlu ketik ulang password
+  window.addEventListener('load', () => {
+    let pw = null; try{ pw = sessionStorage.getItem('dd_pw'); }catch(_){}
+    if (pw) masuk(pw, false); else document.getElementById('gatePw').focus();
+  });
+})();
 </script>
 </body>
 </html>
