@@ -898,7 +898,10 @@ body.theme-soft .cat-detail table.pivot-tbl.pv-hp tbody td,body.theme-soft .cat-
 <div id="gate"><form id="gateForm">
   <h1>Dashboard Daily Sales</h1>
   <p>Masukkan password untuk membuka dashboard.</p>
-  <input type="password" id="gatePw" placeholder="Password" autocomplete="current-password" required>
+  <div style="position:relative">
+    <input type="password" id="gatePw" placeholder="Password" autocomplete="current-password" required style="width:100%;padding-right:44px">
+    <button type="button" id="gateEye" title="Tampilkan password" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:none;padding:6px;font-size:18px;cursor:pointer;color:#0f766e">👁</button>
+  </div>
   <button>Masuk</button>
   <div id="gateMsg"></div>
 </form></div>
@@ -10116,6 +10119,13 @@ render();
     if (typeof AUTO_LOAD_MASTER === 'undefined' || AUTO_LOAD_MASTER) autoLoadMaster();
     return true;
   }
+  document.getElementById('gateEye').onclick = () => {
+    const el = document.getElementById('gatePw'), lihat = el.type === 'password';
+    el.type = lihat ? 'text' : 'password';
+    document.getElementById('gateEye').textContent = lihat ? '🙈' : '👁';
+    document.getElementById('gateEye').title = lihat ? 'Sembunyikan password' : 'Tampilkan password';
+    el.focus();
+  };
   document.getElementById('gateForm').onsubmit = async e => {
     e.preventDefault();
     const el = document.getElementById('gatePw'), pw = el.value;
